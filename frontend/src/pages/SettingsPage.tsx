@@ -838,6 +838,15 @@ export function SettingsPage() {
 
           {/* Speech */}
           <Section title="Speech">
+            <SettingRow label="Recognition language / Язык распознавания" description="Choose the language you speak to the microphone">
+              <select aria-label="Recognition language" value={settings.speechLanguage ?? ''} onChange={(e) => { updateSettings({ speechLanguage: e.target.value }); showSaved(); }} className="rounded border p-2" style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-primary)' }}>
+                <option value="">Auto / Авто</option>
+                <option value="ru">Русский</option>
+                <option value="uk">Українська</option>
+                <option value="de">Deutsch</option>
+                <option value="en">English</option>
+              </select>
+            </SettingRow>
             <SettingRow label="Speech-to-Text" description="Enable microphone input for voice dictation">
               <button
                 onClick={() => { updateSettings({ speechEnabled: !settings.speechEnabled }); showSaved(); }}

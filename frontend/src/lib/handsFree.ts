@@ -30,8 +30,8 @@ export function shouldAutoStartMic({
 export function transcriptStandbyHint(autoListen: boolean, wakeWord: boolean): string {
   if (autoListen) {
     return wakeWord
-      ? 'Hands-free is on — say “Ultron”, then speak. You can also press Space or type below.'
-      : 'Hands-free is on — speak anytime without pressing Space. You can also type below.';
+      ? 'Свободные руки включены — скажите «Ультрон», затем задайте вопрос. Можно нажать пробел или написать.'
+      : 'Свободные руки включены — говорите без нажатия пробела. Можно также написать.';
   }
-  return 'Press Space, tap the core, or enable Hands-free to speak. You can also type below.';
+  return 'Нажмите пробел, сферу или включите свободные руки. Можно также написать сообщение.';
 }

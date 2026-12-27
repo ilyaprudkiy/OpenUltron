@@ -19,3 +19,5 @@ describe('replyIn', () => {
   });
   it('says nothing about numbers alone', () => expect(replyIn('12', 'en-IN')).toBe(''));
 });
+
+it('forces Russian when selected', () => expect(replyIn('Hello', 'ru-RU')).toMatch(/Russian/));

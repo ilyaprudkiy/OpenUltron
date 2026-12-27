@@ -54,14 +54,14 @@ export function Sidebar() {
   };
 
   const navItems = [
-    { path: '/', icon: MessageSquare, label: 'Chat' },
-    { path: '/ultron', icon: AudioLines, label: 'Voice Mode' },
-    { path: '/dashboard', icon: BarChart3, label: 'Dashboard' },
-    { path: '/data-sources', icon: Database, label: 'Data Sources' },
-    { path: '/agents', icon: Bot, label: 'Agents' },
-    { path: '/logs', icon: ScrollText, label: 'Logs' },
-    { path: '/settings', icon: Settings, label: 'Settings' },
-    { path: '/get-started', icon: Rocket, label: 'Get Started' },
+    { path: '/', icon: MessageSquare, label: 'Чат' },
+    { path: '/ultron', icon: AudioLines, label: 'Голосовой режим' },
+    { path: '/dashboard', icon: BarChart3, label: 'Панель управления' },
+    { path: '/data-sources', icon: Database, label: 'Источники данных' },
+    { path: '/agents', icon: Bot, label: 'Агенты' },
+    { path: '/logs', icon: ScrollText, label: 'Журнал' },
+    { path: '/settings', icon: Settings, label: 'Настройки' },
+    { path: '/get-started', icon: Rocket, label: 'Начало работы' },
   ];
 
   return (
@@ -121,7 +121,7 @@ export function Sidebar() {
                 style={{ color: 'var(--color-text-secondary)' }}
                 onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
                 onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
-                title="New chat"
+                title="Новый чат"
               >
                 <Plus size={18} />
               </button>
@@ -151,12 +151,12 @@ export function Sidebar() {
                 style={{ color: deepResearch ? 'var(--color-accent)' : 'var(--color-text)' }}
               >
                 {deepResearch
-                  ? 'Deep Research'
-                  : selectedModel || serverInfo?.model || 'Select model'}
+                  ? 'Глубокое исследование'
+                  : selectedModel || serverInfo?.model || 'Выберите модель'}
               </span>
               {modelLoading && (
                 <span className="text-[10px] block text-left" style={{ color: 'var(--color-accent)' }}>
-                  Loading model...
+                  Загрузка модели…
                 </span>
               )}
             </div>
@@ -179,7 +179,7 @@ export function Sidebar() {
               <Search size={14} style={{ color: 'var(--color-text-tertiary)' }} />
               <input
                 type="text"
-                placeholder="Search chats..."
+                placeholder="Поиск чатов…"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="flex-1 bg-transparent outline-none text-sm"

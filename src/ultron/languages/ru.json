@@ -1,0 +1,14 @@
+{
+  "code": "ru",
+  "name": "Русский",
+  "script": "Cyrillic",
+  "tts_voice": "ru-RU-DmitryNeural",
+  "yes": "да|подтверждаю",
+  "yes_and": "да|подтверждаю",
+  "no": "нет|отмена|отмени|стоп|не надо",
+  "remember": "запомни|сохрани",
+  "forget": "забудь|удали",
+  "remind": "напомни|напоминание",
+  "latin_words": [],
+  "checked_by": "Russian locale; exact short confirmations only"
+}

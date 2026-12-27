@@ -11,9 +11,9 @@ import { listConnectors } from '../../lib/connectors-api';
 
 function getGreeting(): string {
   const hour = new Date().getHours();
-  if (hour < 12) return 'Good morning';
-  if (hour < 18) return 'Good afternoon';
-  return 'Good evening';
+  if (hour < 12) return 'Доброе утро';
+  if (hour < 18) return 'Добрый день';
+  return 'Добрый вечер';
 }
 
 export function ChatArea() {
@@ -32,6 +32,7 @@ export function ChatArea() {
   // Autoplay: speak a reply once it is finished, never while it streams -- a
   // partial sentence would be synthesized and then cut off by the next chunk.
   // autoSpokenId fences the message so re-renders cannot repeat it.
+  const speechLanguage = useAppStore(s => s.settings.speechLanguage);
   const voiceOutputEnabled = useAppStore((s) => s.settings.voiceOutputEnabled);
   const voiceAutoplay = useAppStore((s) => s.settings.voiceAutoplay);
   // Probe the backend as soon as voice output is switched on. Without this the
@@ -40,8 +41,8 @@ export function ChatArea() {
   // that button does not exist until a reply is already on screen.
   useEffect(() => {
     if (!voiceOutputEnabled) return;
-    useTtsStore.getState().ensureHealth();
-  }, [voiceOutputEnabled]);
+    useTtsStore.getState().ensureHealth(speechLanguage);
+  }, [voiceOutputEnabled, speechLanguage]);
 
   // Speak on the falling edge of a stream -- the moment a reply finishes -- and
   // never merely because a finished reply happens to be on screen. Opening the
@@ -70,7 +71,7 @@ export function ChatArea() {
     // for the probe, then confirm that this is still the active finished reply.
     const completedConversationId = activeId;
     const completedMessageId = last.id;
-    void tts.ensureHealth().then(() => {
+    void tts.ensureHealth(speechLanguage).then(() => {
       const app = useAppStore.getState();
       const currentTts = useTtsStore.getState();
       const currentLast = app.messages[app.messages.length - 1];
@@ -82,9 +83,9 @@ export function ChatArea() {
       const text = stripThinkTags(currentLast.content);
       if (!text) return;
       currentTts.markAutoSpoken(completedMessageId);
-      void currentTts.speak(completedMessageId, text);
+      void currentTts.speak(completedMessageId, text, speechLanguage);
     });
-  }, [activeId, messages, streamState.isStreaming, isCurrentChatStreaming, voiceOutputEnabled, voiceAutoplay]);
+  }, [activeId, messages, streamState.isStreaming, isCurrentChatStreaming, voiceOutputEnabled, voiceAutoplay, speechLanguage]);
   const currentStreamContent = isCurrentChatStreaming ? streamState.content : '';
 
   // Check if any data sources are connected
@@ -157,14 +158,14 @@ export function ChatArea() {
         >
           <Database size={16} style={{ color: 'var(--color-accent)', flexShrink: 0 }} />
           <span style={{ color: 'var(--color-text-secondary)', flex: 1 }}>
-            Connect your data sources (Gmail, iMessage, Slack, etc.) to get personalized answers.
+            Подключите источники данных (Gmail, iMessage, Slack и другие) для персонализированных ответов.
           </span>
           <button
             onClick={() => navigate('/data-sources')}
             className="px-3 py-1 rounded text-xs font-medium cursor-pointer"
             style={{ background: 'var(--color-accent)', color: 'var(--color-on-accent)', border: 'none' }}
           >
-            Connect
+            Подключить
           </button>
           <button
             onClick={() => setBannerDismissed(true)}
@@ -192,7 +193,7 @@ export function ChatArea() {
               {getGreeting()}
             </h2>
             <p className="text-sm text-center max-w-sm mb-6" style={{ color: 'var(--color-text-secondary)' }}>
-              Ask anything. Your AI runs locally — private, fast, and always available.
+              Задайте любой вопрос. Выберите локальную или облачную модель в настройках.
             </p>
 
             {/* Quick action hints */}
@@ -209,7 +210,7 @@ export function ChatArea() {
                 onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--color-border)')}
               >
                 <Database size={14} style={{ color: 'var(--color-accent)' }} />
-                Connect Data Sources
+                Подключить источники данных
               </button>
               <button
                 onClick={() => { navigate('/data-sources'); setTimeout(() => window.dispatchEvent(new CustomEvent('switch-tab', { detail: 'messaging' })), 100); }}
@@ -223,7 +224,7 @@ export function ChatArea() {
                 onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--color-border)')}
               >
                 <MessageSquare size={14} style={{ color: 'var(--color-accent)' }} />
-                Set Up Messaging Channels
+                Настроить каналы сообщений
               </button>
             </div>
           </div>

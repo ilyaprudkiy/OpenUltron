@@ -5,6 +5,7 @@ import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Se
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
+import { speakRussianLocal, chooseRussianVoice, RUSSIAN_VOICE_HELP } from '../lib/russianVoice';
 import { isHindi, replyIn } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
@@ -82,7 +83,7 @@ const isMaleVoice = (id: string) => id[1] === 'm';
 export type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
+  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR' | 'ru-RU';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -102,15 +103,15 @@ export type Settings = {
 
 const DEFAULTS: Settings = {
   accent: 'ultron',
-  ears: 'browser',
-  lang: 'en-IN',
-  engine: 'ultron',
+  ears: 'whisper',
+  lang: 'ru-RU',
+  engine: 'browser',
   browserVoice: '',
   kokoroVoice: 'bm_george',
   rate: 1.05,
   model: 'ultron-free',
   replyStyle: 'short',
-  callMe: 'sir',
+  callMe: '',
   creator: '',
   autoListen: false,
   wakeWord: false,
@@ -160,6 +161,11 @@ function loadSettings(): Settings {
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
+    // Migrate existing installations once, without changing their AI provider or permissions.
+    if (saved.russianLocale !== 1) {
+      Object.assign(saved, { russianLocale: 1, lang: 'ru-RU', ears: 'whisper', engine: 'browser', browserVoice: '' });
+      localStorage.setItem('ultron.settings', JSON.stringify(saved));
+    }
     return { ...DEFAULTS, ...saved };
   } catch {
     return DEFAULTS;
@@ -173,7 +179,9 @@ function systemPrompt(s: Settings, brief = false): string {
       ? 'Reply in one to three short spoken sentences.'
       : 'Reply thoroughly but conversationally, in short spoken sentences.';
   const language =
-    s.lang === 'pt-BR'
+    s.lang === 'ru-RU'
+      ? 'Always answer in natural Russian, using Cyrillic, even if the request is in another language. Translate spoken confirmations into Russian.'
+      : s.lang === 'pt-BR'
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
       : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
@@ -184,9 +192,9 @@ function systemPrompt(s: Settings, brief = false): string {
     return (
       'You are Ultron, a calm, precise personal AI assistant speaking out loud. ' +
       'Asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      `${s.lang === 'hi-IN' || s.lang === 'ru-RU' || s.lang === 'pt-BR' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
-      `It is ${new Date().toLocaleString()}.`
+      `It is ${new Date().toLocaleString(s.lang)}.`
     );
   return (
     'Your name is Ultron: a calm, confident, precise and highly capable personal AI assistant. You are speaking out loud. ' +
@@ -196,7 +204,7 @@ function systemPrompt(s: Settings, brief = false): string {
     'Questions about your setup are not that question: say plainly that you run on free cloud models through OmniRoute, ' +
     'and if asked for something you have no tool for (like testing model speeds), say so in one sentence. ' +
     'Speech-to-text can mishear; if a request looks garbled, briefly ask the user to repeat it. ' +
-    `${language} ${length} Never use markdown, lists, code blocks or emoji. ` +
+    `${language} ${s.lang === 'ru-RU' ? 'Translate the identity statement into Russian: Я Ультрон, персональный искусственный интеллект.' : ''} ${length} Never use markdown, lists, code blocks or emoji. ` +
     (s.callMe ? `Address the user as "${s.callMe}" occasionally. ` : '') +
     `The current time is ${new Date().toLocaleString()}.`
   );
@@ -640,7 +648,7 @@ export function UltronPage() {
     setSettings((s) => {
       const next = { ...s, ...patch };
       try {
-        localStorage.setItem('ultron.settings', JSON.stringify(next));
+        localStorage.setItem('ultron.settings', JSON.stringify({ ...next, russianLocale: 1 }));
       } catch {
         /* private mode: settings just don't persist */
       }
@@ -770,8 +778,8 @@ export function UltronPage() {
     // After Ultron stops, a short answer like "send"/"cancel" is the user,
     // even though the draft read-back contains those words.
     if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
-    const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-    const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    const reply: string[] = spokenRef.current.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
+    const all: string[] = heard.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
     const words = all.filter((w) => w.length > 3);
     if (!words.length) return all.length > 0 && all.every((w) => reply.includes(w));
@@ -791,7 +799,7 @@ export function UltronPage() {
   const stripEcho = useCallback((heard: string): string => {
     const recent = phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || Date.now() - spokeAtRef.current < 4000;
     if (!recent) return heard;
-    const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+    const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
     const reply = (spokenRef.current.match(/\S+/g) ?? []).map(norm).filter(Boolean);
     const toks = heard.match(/\S+/g) ?? [];
     const words = toks.map(norm);
@@ -988,6 +996,12 @@ export function UltronPage() {
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = isHindi(text);
+        if (s.lang === 'ru-RU' && !onPhone()) {
+          void speakRussianLocal(text, { rate: s.rate, voiceName: s.browserVoice, isCurrent: () => runId === runIdRef.current })
+            .catch((e) => { if (runId === runIdRef.current) say({ role: 'system', text: e instanceof Error ? e.message : RUSSIAN_VOICE_HELP }); })
+            .then(resolve);
+          return;
+        }
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
         if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
@@ -1122,10 +1136,10 @@ export function UltronPage() {
       // starts long before the whole reply has been generated.
       let playing: Promise<void> = Promise.resolve();
       // Phone away from the PC: no PC voice, so Android's own (playBrowser -> native).
-      const engine = isSynced() ? s.engine : 'browser';
+      const engine = s.lang === 'ru-RU' ? 'browser' : isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        if (!/[\p{L}\p{N}]/u.test(clean)) return; // Hindi-only sentences are speech too
         const audio =
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
@@ -1291,7 +1305,7 @@ export function UltronPage() {
           if (runId !== runIdRef.current) return;
           if (full) break; // never splice a reply from two models
           // Insert the notice above the (still empty) reply line that deltas fill.
-          const note: Line = { role: 'system', text: `Cloud unavailable, using local model (${(e as Error).message}).` };
+          const note: Line = { role: 'system', text: `Облако недоступно, используется локальная модель (${(e as Error).message}).` };
           setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
         }
       }
@@ -1354,7 +1368,7 @@ export function UltronPage() {
       go('speaking');
       for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
-        if (s.engine !== 'browser') {
+        if (s.lang !== 'ru-RU' && s.engine !== 'browser') {
           const blob = await (s.engine === 'ultron'
             ? ultronSpeech(part)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
@@ -1424,13 +1438,13 @@ export function UltronPage() {
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
       if (settingsRef.current.wakeWord) {
         // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+        const WAKE = /(?:\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b|(?<!\p{L})(?:ультрон|алтрон)(?!\p{L}))/iu;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
         if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'iu'), '') || (settingsRef.current.lang === 'ru-RU' ? 'Да?' : 'Yes?');
       }
       await respond(said, true);
     },
@@ -1507,7 +1521,7 @@ export function UltronPage() {
       if (phaseRef.current === 'idle') resume();
     } catch (e) {
       orbBeat('errorAt');
-      say({ role: 'system', text: `Microphone unavailable: ${(e as Error).message}` });
+      say({ role: 'system', text: `Микрофон недоступен: ${(e as Error).message}` });
     }
   }, [orbBeat, resume, say]);
 
@@ -1810,15 +1824,15 @@ export function UltronPage() {
   const accent = ACCENTS[settings.accent].c;
   const listening = (!!streamRef.current || phoneEarsRef.current) && phase !== 'idle';
   const statusText = {
-    idle: 'Standby',
+    idle: 'Ожидание',
     listening:
       settings.wakeWord && now.getTime() >= awakeUntil
-        ? 'Listening for “Ultron”'
+        ? 'Ожидаю «Ультрон»'
         : settings.wakeWord
-          ? `Listening · follow-up ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
-          : 'Listening',
-    thinking: 'Processing',
-    speaking: 'Speaking',
+          ? `Слушаю · следующий вопрос ${Math.max(0, Math.ceil((awakeUntil - now.getTime()) / 1000))}s`
+          : 'Слушаю',
+    thinking: 'Думаю',
+    speaking: 'Говорю',
   }[phase];
 
   return (
@@ -1906,14 +1920,14 @@ export function UltronPage() {
             stats && link === 'synced' ? (
               <>
                 <div className="jv-meters">
-                  <Meter label="Processor" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
-                  <Meter label="Memory" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
-                  {stats.gpu && <Meter label="Graphics" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
+                  <Meter label="Процессор" pct={stats.cpu} value={`${Math.round(stats.cpu)}%`} spark={cpuHist} />
+                  <Meter label="Память" pct={(100 * stats.ram_used) / stats.ram_total} value={`${stats.ram_used} / ${stats.ram_total} GB`} />
+                  {stats.gpu && <Meter label="Видеокарта" pct={stats.gpu.util} value={`${Math.round(stats.gpu.util)}%`} />}
                 </div>
                 <dl>
-                  <dt>Brain</dt>
+                  <dt>Модель ИИ</dt>
                   <dd>{stats.model ? stats.model.split('/').pop() : 'Cloud'}</dd>
-                  <dt>Running for</dt>
+                  <dt>Время работы</dt>
                   <dd>{uptime(stats.uptime_s)}</dd>
                 </dl>
               </>
@@ -1934,7 +1948,7 @@ export function UltronPage() {
             Open Ultron · {REPO}
           </a>
           {brain && (
-            <div className="jv-deps" aria-label="Connections" title={healthTitle(brain)}>
+            <div className="jv-deps" aria-label="Подключения" title={healthTitle(brain)}>
               <span className={brain.ok ? 'ok' : 'bad'}>Brain: {brainName(brain)}</span>
               <span className={brain.omniroute.status === 'down' ? 'off' : 'ok'}>OmniRoute: {brain.omniroute.text}</span>
               <span className={brain.mode === 'none' ? 'bad' : 'ok'}>Mode: {modeName(brain.mode)}</span>
@@ -1957,7 +1971,7 @@ export function UltronPage() {
               {brain.mode === 'local' ? 'Local' : brain.mode === 'cloud' ? 'Cloud' : 'Hybrid'}
             </span>
           )}
-          <div className="jv-clock" aria-label="Current time">
+          <div className="jv-clock" aria-label="Текущее время">
             <span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             <small>{now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</small>
           </div>
@@ -1965,30 +1979,30 @@ export function UltronPage() {
             <button
               className={`jv-icon ${vision ? 'jv-icon-on' : ''}`}
               onClick={() => setVision((v) => !v)}
-              aria-label={vision ? 'Exit vision mode' : 'Vision mode'}
+              aria-label={vision ? 'Exit vision mode' : 'Режим зрения'}
               aria-pressed={vision}
             >
               <Eye size={18} />
             </button>
           </Tip>
           <Tip text="Activity log: every tool Ultron used, newest first, with secrets hidden" side="bottom">
-            <button className="jv-icon" onClick={openActions} aria-label="Activity log">
+            <button className="jv-icon" onClick={openActions} aria-label="Журнал действий">
               <History size={18} />
             </button>
           </Tip>
-          <Tip text="Settings: look, voice, language, privacy and which AI answers" side="bottom">
-            <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Settings">
+          <Tip text="Настройки внешнего вида, голоса, языка и модели ИИ" side="bottom">
+            <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Настройки">
               <Settings2 size={18} />
             </button>
           </Tip>
-          <Tip text="Exit voice mode (Esc)" side="left">
+          <Tip text="Выйти из голосового режима (Esc)" side="left">
             <button
               className="jv-icon"
               onClick={() => {
                 shutdown();
                 navigate('/');
               }}
-              aria-label="Exit voice mode (Esc)"
+              aria-label="Выйти из голосового режима (Esc)"
             >
               <X size={18} />
             </button>
@@ -2003,9 +2017,9 @@ export function UltronPage() {
       )}
 
       <main className="jv-stage">
-        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Transcript">
+        <aside className={`jv-panel jv-log ${folded.log ? 'jv-folded' : ''}`} aria-label="Диалог">
           <button className="jv-fold" onClick={() => fold('log')} aria-expanded={!folded.log}>
-            <h2>Transcript</h2>
+            <h2>Диалог</h2>
             {folded.log && <span className="jv-sum">{[...log].reverse().find((l) => l.role !== 'system' && l.text)?.text ?? 'No messages yet'}</span>}
             <ChevronDown className="jv-chev" size={16} aria-hidden />
           </button>
@@ -2014,7 +2028,7 @@ export function UltronPage() {
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">{transcriptStandbyHint(!!settings.autoListen, !!settings.wakeWord)}</p>}
             {log.map((l, i) => (l.role !== 'system' || isIgnoredNote(l.text)) && (
               <p key={i} className={`jv-line jv-${l.role}`}>
-                <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
+                <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'Система'}</b>
                 {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
             ))}
@@ -2046,29 +2060,29 @@ export function UltronPage() {
           </div>
           <div className="jv-mode-pills">
             {!onPhone() && (
-              <Tip text="Hands-free mode: start listening automatically without pressing Space.">
+              <Tip text="Автоматически начинать прослушивание без пробела.">
                 <button
                   className={`jv-vis-pill ${settings.autoListen ? 'jv-on' : ''}`}
                   onClick={() => toggleHandsFree(!settings.autoListen)}
                   aria-pressed={!!settings.autoListen}
                 >
-                  <Mic size={16} aria-hidden /> {settings.autoListen ? 'Hands-free on' : 'Hands-free'}
+                  <Mic size={16} aria-hidden /> {settings.autoListen ? 'Свободные руки включены' : 'Свободные руки'}
                 </button>
               </Tip>
             )}
-            <Tip text="Vision mode: show Ultron anything through your webcam (one frame per question).">
+            <Tip text="Показать Ultron изображение с веб-камеры (один кадр на вопрос).">
               <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
-                <Eye size={16} aria-hidden /> {vision ? 'Exit vision' : 'Vision mode'}
+                <Eye size={16} aria-hidden /> {vision ? 'Выключить камеру' : 'Режим зрения'}
               </button>
             </Tip>
             {!onPhone() && (
-              <Tip text="Pilot mode: tell Ultron what to do and it drives your mouse and keyboard. Esc twice stops it.">
+              <Tip text="Ultron управляет мышью и клавиатурой. Дважды Esc — остановка.">
                 <button
                   className={`jv-vis-pill ${pilot ? 'jv-on' : ''}`}
                   onClick={togglePilot}
                   aria-pressed={!!pilot}
                 >
-                  <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : 'Pilot mode'}
+                  <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : 'Управление компьютером'}
                 </button>
               </Tip>
             )}
@@ -2077,9 +2091,9 @@ export function UltronPage() {
         </div>
 
         <div className="jv-right">
-        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
+        <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="Состояние системы">
           <button className="jv-fold" onClick={() => fold('sys')} aria-expanded={!folded.sys}>
-            <h2>System</h2>
+            <h2>Система</h2>
             {folded.sys && stats && (
               <span className="jv-sum jv-sum-meters">
                 <Meter mini label="CPU" pct={stats.cpu} />
@@ -2110,20 +2124,20 @@ export function UltronPage() {
             </div>
           )}
           <dl>
-            <dt>Mode</dt>
+            <dt>Режим</dt>
             <dd title={brain ? brain.provider ?? undefined : undefined}>
-              {!brain ? 'checking…' : brain.mode === 'local' ? 'Local only' : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : 'No brain reachable'}
+              {!brain ? 'проверяю…' : brain.mode === 'local' ? 'Только локально' : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : 'Модель недоступна'}
             </dd>
-            <dt>Model</dt>
+            <dt>Модель</dt>
             <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'ultron-free' ? 'Cloud · auto-fallback' : 'Local only'}</dd>
-            {stats?.gpu && <><dt>Graphics</dt><dd>{stats.gpu.name}</dd></>}
-            <dt>Speed</dt>
+            {stats?.gpu && <><dt>Видеокарта</dt><dd>{stats.gpu.name}</dd></>}
+            <dt>Скорость</dt>
             <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : 'no reply yet'}</dd>
-            <dt>Ears</dt>
+            <dt>Распознавание</dt>
             <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : 'Whisper · local'}</dd>
-            <dt>Voice</dt>
-            <dd>{settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
-            <dt>Uptime</dt>
+            <dt>Голос</dt>
+            <dd>{settings.lang === 'ru-RU' ? chooseRussianVoice(voices, settings.browserVoice)?.name || 'Русский голос не установлен' : settings.engine === 'ultron' ? 'Ultron' : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Браузер' : `Kokoro · ${settings.kokoroVoice}`}</dd>
+            <dt>Время работы</dt>
             <dd>{stats ? uptime(stats.uptime_s) : 'connecting…'}</dd>
           </dl>
           </div>
@@ -2132,7 +2146,7 @@ export function UltronPage() {
 
         <aside className={`jv-panel jv-now ${folded.now ? 'jv-folded' : ''}`} aria-label="What Ultron is doing" aria-live="polite">
           <button className="jv-fold" onClick={() => fold('now')} aria-expanded={!folded.now}>
-            <h2>Now</h2>
+            <h2>Сейчас</h2>
             <span className="jv-sum"><span className={`jv-pulse jv-pulse-${phase}`} />{statusText}</span>
             <ChevronDown className="jv-chev" size={16} aria-hidden />
           </button>
@@ -2147,16 +2161,16 @@ export function UltronPage() {
                   <span title={a.result}>{a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, '$1')}</span>
                 </li>
               ))}
-              {!stats?.actions?.length && <li className="jv-hint">Nothing yet. Ask me to do something.</li>}
+              {!stats?.actions?.length && <li className="jv-hint">Пока ничего. Скажите, что нужно сделать.</li>}
             </ol>
           </div>
           </div>
         </aside>
 
         {stats?.test && (stats.test.state === 'running' || Date.now() / 1000 - (stats.test.end ?? 0) < 3600) && (
-          <aside className={`jv-panel jv-test ${folded.test ? 'jv-folded' : ''}`} aria-label="Self test">
+          <aside className={`jv-panel jv-test ${folded.test ? 'jv-folded' : ''}`} aria-label="Самопроверка">
             <button className="jv-fold" onClick={() => fold('test')} aria-expanded={!folded.test}>
-              <h2>Self test</h2>
+              <h2>Самопроверка</h2>
               <span className={`jv-sum jv-test-${stats.test.state}`}>
                 {stats.test.state === 'running' ? `${stats.test.done}${stats.test.total ? ` / ${stats.test.total}` : ''} · ${stats.test.section}` : `${stats.test.state} · ${stats.test.done} checks · ${Math.round(stats.test.took ?? 0)} s`}
               </span>
@@ -2183,7 +2197,7 @@ export function UltronPage() {
         )}
 
         {bounty.active && bounty.recent && (
-          <aside className={`jv-panel jv-bounty ${folded.bounty ? 'jv-folded' : ''}`} aria-label="Bug bounty">
+          <aside className={`jv-panel jv-bounty ${folded.bounty ? 'jv-folded' : ''}`} aria-label="Поиск ошибок">
             <button className="jv-fold" onClick={() => fold('bounty')} aria-expanded={!folded.bounty}>
               <h2>Hunt · {bounty.active}</h2>
               {folded.bounty && <span className="jv-sum">{bounty.findings?.length ?? 0} findings</span>}
@@ -2197,7 +2211,7 @@ export function UltronPage() {
                   .map((sv) => (
                     <span key={sv} className={`jv-sev jv-sev-${sv}`}>{bounty.counts![sv]} {sv}</span>
                   ))}
-                {!bounty.findings?.length && <span className="jv-hint">No findings yet</span>}
+                {!bounty.findings?.length && <span className="jv-hint">Ошибок пока нет</span>}
               </div>
               <ul className="jv-finds">
                 {(bounty.findings ?? []).slice(0, 8).map((f, i) => (
@@ -2214,7 +2228,7 @@ export function UltronPage() {
         )}
         </div>
         {/* Fullscreen vision is the only place the captions render, and there the status
-            line ("Listening for “Ultron”" or "Listening · follow-up 12s") is the only cue
+            line ("Ожидаю «Ультрон»" or "Listening · follow-up 12s") is the only cue
             that voice is on. In the stage's own stack the captions sit above the input bar
             and push the status up instead of covering it (#250). */}
         {vision && !onPhone() && visionFloat === 'none' && (
@@ -2238,13 +2252,13 @@ export function UltronPage() {
           </button>
         </Tip>
         <Tip text="Tools menu: everything Ultron can use, switched on or off. Type / to filter.">
-          <button type="button" className="jv-icon jv-toolbtn" onClick={() => setToolMenu((o) => !o)} aria-label="Tools" aria-expanded={toolsOpen}>
+          <button type="button" className="jv-icon jv-toolbtn" onClick={() => setToolMenu((o) => !o)} aria-label="Инструменты" aria-expanded={toolsOpen}>
             <LayoutGrid size={18} />
           </button>
         </Tip>
         {toolsOpen && (
-          <div className="jv-tools" role="group" aria-label="Tools">
-            {shownTools.length === 0 && <p>No matching tool.</p>}
+          <div className="jv-tools" role="group" aria-label="Инструменты">
+            {shownTools.length === 0 && <p>Инструмент не найден.</p>}
             {[...new Set(shownTools.map((t) => t.group))].map((group) => (
               <section key={group}>
                 <h3>{group}</h3>
@@ -2263,9 +2277,9 @@ export function UltronPage() {
             ))}
           </div>
         )}
-        <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
-        <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
+        <label className="sr-only" htmlFor="jv-input">Сообщение Ультрону</label>
+        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Введите сообщение…" autoComplete="off" />
+        <button type="submit" className="jv-icon" aria-label="Отправить" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
       </form>
@@ -2274,15 +2288,15 @@ export function UltronPage() {
 
       {actions && (
         <div className="jv-scrim" onClick={() => setActions(null)}>
-          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Activity log" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer jv-actions" role="dialog" aria-label="Журнал действий" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Activity</h2>
-              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Close activity log">
+              <h2>Действия</h2>
+              <button className="jv-icon" onClick={() => setActions(null)} aria-label="Закрыть журнал">
                 <X size={18} />
               </button>
             </div>
             <p className="jv-hint">Every tool Ultron used, newest first. Secrets and codes are hidden.</p>
-            {actions.length === 0 && <p className="jv-hint">Nothing yet.</p>}
+            {actions.length === 0 && <p className="jv-hint">Пока ничего.</p>}
             <ol>
               {actions.map((a, i) => (
                 <li key={i}>
@@ -2304,10 +2318,10 @@ export function UltronPage() {
       {tour !== null && <UltronTour key={tour} start={tour} onClose={closeTour} />}
       {support && tour === null && (
         <div className="jv-scrim jv-tour-scrim" onClick={closeSupport}>
-          <section className="jv-panel jv-support" role="dialog" aria-label="Support Ultron" onClick={(e) => e.stopPropagation()}>
+          <section className="jv-panel jv-support" role="dialog" aria-label="Поддержать Ultron" onClick={(e) => e.stopPropagation()}>
             <header className="jv-support-top">
               <small>{month.done ? 'ULTRON // YOUR MONTH, WRAPPED' : 'ULTRON // HELLO, HUMAN'}</small>
-              <button className="jv-icon" onClick={closeSupport} aria-label="Close" autoFocus>
+              <button className="jv-icon" onClick={closeSupport} aria-label="Закрыть" autoFocus>
                 <X size={18} />
               </button>
             </header>
@@ -2417,17 +2431,17 @@ export function UltronPage() {
       )}
       {showSettings && !onPhone() && (
         <div className="jv-scrim" onClick={() => setShowSettings(false)}>
-          <aside className="jv-drawer" role="dialog" aria-label="Ultron settings" onClick={(e) => e.stopPropagation()}>
+          <aside className="jv-drawer" role="dialog" aria-label="Настройки Ultron" onClick={(e) => e.stopPropagation()}>
             <div className="jv-drawer-head">
-              <h2>Settings</h2>
-              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Close settings">
+              <h2>Настройки</h2>
+              <button className="jv-icon" onClick={() => setShowSettings(false)} aria-label="Закрыть настройки">
                 <X size={18} />
               </button>
             </div>
 
             {adhd !== null && (
               <fieldset>
-                <legend>Accessibility</legend>
+                <legend>Доступность</legend>
                 <label className="jv-check">
                   <input type="checkbox" checked={adhd} onChange={(e) => toggleAdhd(e.target.checked)} />
                   ADHD mode (short answers, the next step first, one step at a time)
@@ -2436,7 +2450,7 @@ export function UltronPage() {
             )}
 
             <fieldset>
-              <legend>Theme</legend>
+              <legend>Тема</legend>
               <div className="jv-swatches">
                 {(Object.keys(ACCENTS) as Accent[]).map((k) => (
                   <button
@@ -2452,76 +2466,77 @@ export function UltronPage() {
             </fieldset>
 
             <label>
-              <span>Look</span>
-              <Tip text="How Ultron looks on screen: the orb, or the full-screen humanoid sentinel.">
+              <span>Внешний вид</span>
+              <Tip text="Выберите сферу или полноэкранного гуманоидного стража.">
                 <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                  <option value="orb">Orb</option>
-                  <option value="humanoid">Humanoid (Sentinel hologram, full screen)</option>
+                  <option value="orb">Сфера</option>
+                  <option value="humanoid">Гуманоид (голограмма на весь экран)</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              <span>Core</span>
-              <Tip text="The orb renderer. Neural orb is the WebGL particle cloud; Classic web is lighter and needs no WebGL.">
+              <span>Ядро</span>
+              <Tip text="Нейронная сфера использует WebGL; классическая сеть работает без WebGL.">
                 <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                  <option value="neural">Neural orb (red dust cloud, reacts to every state)</option>
-                  <option value="classic">Classic web (lighter, no WebGL)</option>
+                  <option value="neural">Нейронная сфера (реагирует на состояния)</option>
+                  <option value="classic">Классическая сеть (легче, без WebGL)</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              <span>Brain</span>
-              <Tip text="Cloud first asks the free cloud router first and falls back to the local Ollama model. Local only never sends your prompt off this PC (slower).">
+              <span>Модель ИИ</span>
+              <Tip text="Облачный режим использует облачную модель с резервной Ollama. Локальный режим не отправляет запросы с этого ПК.">
                 <select value={settings.model} onChange={(e) => update({ model: e.target.value as Settings['model'] })}>
-                  <option value="ultron-free">Cloud first (fast, free, auto-fallback)</option>
-                  <option value="qwen3.5:2b">Local only (private, slower)</option>
+                  <option value="ultron-free">Сначала облако (быстро, с резервной моделью)</option>
+                  <option value="qwen3.5:2b">Только локальная модель (приватно, медленнее)</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              <span>Speech recognition</span>
-              <Tip text="How your speech becomes text. Instant uses the browser recognizer (fast, audio goes to Microsoft/Google). Private runs Whisper locally (2–4 s slower, nothing leaves this PC).">
+              <span>Распознавание речи</span>
+              <Tip text="Браузерный режим отправляет звук Microsoft/Google. Приватный режим использует Whisper на вашем ПК.">
                 <select value={settings.ears} onChange={(e) => update({ ears: e.target.value as Settings['ears'] })}>
-                  <option value="browser">Instant (browser, live captions; audio goes to Microsoft/Google)</option>
-                  <option value="whisper">Private (local Whisper, ~2–4 s slower)</option>
+                  <option value="browser">Быстрое (браузер, звук отправляется Microsoft/Google)</option>
+                  <option value="whisper">Приватное (локальный Whisper, на 2–4 с медленнее)</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              <span>Language you speak</span>
-              <Tip text="The language you speak to Ultron in. Hindi makes Ultron reply in Hindi.">
-                <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
-                  <option value="en-IN">English (India)</option>
-                  <option value="en-GB">English (UK)</option>
-                  <option value="en-US">English (US)</option>
-                  <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+              <span>Язык общения</span>
+              <Tip text="Выберите язык голосового общения и ответов.">
+                <select value={settings.lang} onChange={(e) => { const lang = e.target.value as Settings['lang']; update({ lang, ...(lang === 'ru-RU' ? { engine: 'browser' as const, browserVoice: '' } : {}) }); }}>
+                  <option value="ru-RU">Русский</option>
+                  <option value="en-IN">Английский (Индия)</option>
+                  <option value="en-GB">Английский (Великобритания)</option>
+                  <option value="en-US">Английский (США)</option>
+                  <option value="hi-IN">Хинди</option>
                   <option value="pt-BR">Português (Brasil)</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              <span>Voice engine</span>
-              <Tip text="How Ultron sounds. Ultron is the deep metallic voice, browser is instant neural voices, Kokoro is local (~3 s per sentence, private).">
-                <select value={settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
-                  <option value="ultron">Ultron (deep, metallic)</option>
-                  <option value="browser">Instant (browser neural voices)</option>
-                  <option value="kokoro">Kokoro (local, ~3 s per sentence)</option>
+              <span>Движок озвучки</span>
+              <Tip text="Для русского используется установленный локальный системный голос Windows. Установите русский компонент речи.">
+                <select disabled={settings.lang === 'ru-RU'} value={settings.lang === 'ru-RU' ? 'browser' : settings.engine} onChange={(e) => update({ engine: e.target.value as Settings['engine'] })}>
+                  <option value="ultron">Ultron (глубокий металлический)</option>
+                  <option value="browser">Системный голос (русский — только локальный)</option>
+                  <option value="kokoro">Kokoro (локальный, около 3 с на предложение)</option>
                 </select>
               </Tip>
             </label>
 
-            {settings.engine === 'browser' ? (
+            {(settings.lang === 'ru-RU' || settings.engine === 'browser') ? (
               <label>
-                Voice
+                Голос
                 <select value={settings.browserVoice} onChange={(e) => update({ browserVoice: e.target.value })}>
-                  <option value="">Auto (best British voice)</option>
+                  <option value="">{settings.lang === 'ru-RU' ? 'Автоматически (локальный русский голос)' : 'Автоматически'}</option>
                   {voices
-                    .filter((v) => /^en/i.test(v.lang))
+                    .filter((v) => settings.lang === 'ru-RU' ? /^ru(?:-|$)/i.test(v.lang) && v.localService : /^en/i.test(v.lang))
                     .map((v) => (
                       <option key={v.name} value={v.name}>
                         {v.name.replace(/^Microsoft /, '')} · {v.lang}
@@ -2531,7 +2546,7 @@ export function UltronPage() {
               </label>
             ) : (
               <label>
-                Voice
+                Голос
                 <select value={settings.kokoroVoice} onChange={(e) => update({ kokoroVoice: e.target.value })}>
                   {KOKORO_VOICES.map(([id, name]) => (
                     <option key={id} value={id}>
@@ -2543,64 +2558,64 @@ export function UltronPage() {
             )}
 
             <label>
-              Speaking speed <output>{settings.rate.toFixed(2)}×</output>
+              Скорость речи <output>{settings.rate.toFixed(2)}×</output>
               <input type="range" min="0.7" max="1.5" step="0.05" value={settings.rate} onChange={(e) => update({ rate: Number(e.target.value) })} />
             </label>
 
             <label>
-              <span>Replies</span>
-              <Tip text="How long Ultron's spoken answers are: short and snappy, or detailed.">
+              <span>Ответы</span>
+              <Tip text="Выберите длину голосовых ответов.">
                 <select value={settings.replyStyle} onChange={(e) => update({ replyStyle: e.target.value as Settings['replyStyle'] })}>
-                  <option value="short">Short and snappy</option>
-                  <option value="detailed">Detailed</option>
+                  <option value="short">Краткие</option>
+                  <option value="detailed">Подробные</option>
                 </select>
               </Tip>
             </label>
 
             <label>
-              Ultron calls you
+              Как к вам обращаться
               <input value={settings.callMe} onChange={(e) => update({ callMe: e.target.value })} placeholder="sir" />
             </label>
 
             <label>
-              Created by (stays on this PC)
-              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Your name" />
+              Создатель (хранится на этом ПК)
+              <input value={settings.creator} onChange={(e) => update({ creator: e.target.value })} placeholder="Ваше имя" />
             </label>
 
             <label>
-              Pause before Ultron answers <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
+              Пауза перед ответом <output>{(settings.pauseMs / 1000).toFixed(1)} s</output>
               <input type="range" min="800" max="3000" step="100" value={settings.pauseMs} onChange={(e) => update({ pauseMs: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
-              <Tip text="While Ultron is speaking, start talking to interrupt it. Works best with headphones.">
+              <Tip text="Начните говорить, чтобы прервать ответ. Лучше использовать наушники.">
                 <input type="checkbox" checked={settings.bargeIn} onChange={(e) => update({ bargeIn: e.target.checked })} />
               </Tip>
-              <span>Interrupt Ultron by talking over it (best with headphones)</span>
+              <span>Прерывать Ultron голосом (лучше в наушниках)</span>
             </label>
 
             <label>
-              Mic sensitivity <output>{['Noisy room', 'Low', 'Normal', 'High', 'Quiet room'][settings.sensitivity - 1]}</output>
+              Чувствительность микрофона <output>{['Noisy room', 'Low', 'Normal', 'High', 'Quiet room'][settings.sensitivity - 1]}</output>
               <input type="range" min="1" max="5" step="1" value={settings.sensitivity} onChange={(e) => update({ sensitivity: Number(e.target.value) })} />
             </label>
 
             <label className="jv-check">
-              <Tip text="Ultron starts listening on its own after each reply, without pressing Space or the mic button.">
+              <Tip text="Ultron начинает слушать после каждого ответа без нажатия кнопки.">
                 <input type="checkbox" checked={!!settings.autoListen} onChange={(e) => toggleHandsFree(e.target.checked)} />
               </Tip>
-              <span>Hands-free (start listening automatically without pressing Space)</span>
+              <span>Свободные руки (автоматическое прослушивание)</span>
             </label>
             <label className="jv-check">
-              <Tip text="Only start listening when you say “Ultron”. Follow-up questions within 30 seconds don’t need it again.">
+              <Tip text="Начинайте с обращения «Ультрон». Следующие вопросы в течение 30 секунд — без обращения.">
                 <input type="checkbox" checked={settings.wakeWord} onChange={(e) => update({ wakeWord: e.target.checked })} />
               </Tip>
-              <span>Say “Ultron” to start (follow-ups within 30 s don’t need it)</span>
+              <span>Скажите «Ультрон» (повторные вопросы в течение 30 с без обращения)</span>
             </label>
 
             <fieldset>
-              <legend>Your voice</legend>
+              <legend>Ваш голос</legend>
               <button className="jv-reset" onClick={() => (setShowSettings(false), setTour(VOICE))}>
-                Record my voice
+                Записать мой голос
               </button>
               <button
                 className="jv-reset"
@@ -2611,14 +2626,14 @@ export function UltronPage() {
                     .then(() => (setShowSettings(false), setTour(VOICE)));
                 }}
               >
-                Reset my voice and start fresh
+                Сбросить запись голоса
               </button>
             </fieldset>
             <fieldset>
-              <legend>Owner lock</legend>
+              <legend>Блокировка владельца</legend>
               <label className="jv-check">
                 <input type="checkbox" checked={locked} onChange={(e) => toggleOwner(e.target.checked)} />
-                Lock this Ultron to me
+                Закрепить Ultron за мной
               </label>
               <p className="jv-hint">
                 On, only this window can change or restart Ultron. A copied build has no key, so it
@@ -2626,7 +2641,7 @@ export function UltronPage() {
               </p>
             </fieldset>
             <fieldset>
-              <legend>Phone</legend>
+              <legend>Телефон</legend>
               <button
                 className="jv-reset"
                 onClick={() =>
@@ -2635,7 +2650,7 @@ export function UltronPage() {
                     .then(setPairing)
                 }
               >
-                Pair my phone
+                Подключить телефон
               </button>
               {pairing && (
                 <p className="jv-hint jv-pair">
@@ -2658,14 +2673,14 @@ export function UltronPage() {
                 className="jv-reset"
                 onClick={() => void fetch('/v1/ultron/phone', { method: 'DELETE', headers: authHeaders() }).then(() => setPairing(null))}
               >
-                Unpair all phones
+                Отключить все телефоны
               </button>
               <p className="jv-hint">
                 Unpairing blocks phones from this PC, but AI keys already copied stay on the phone. If a phone is lost, replace your AI keys.
               </p>
             </fieldset>
             <fieldset>
-              <legend>Supporter</legend>
+              <legend>Поддержка</legend>
               {supporter ? (
                 <p className="jv-hint">
                   ♥ Thank you, {supporter.who}. New features reach you first
@@ -2683,7 +2698,7 @@ export function UltronPage() {
                     />
                   </label>
                   <button className="jv-reset" disabled={!supKey.trim()} onClick={() => void addKey(supKey)}>
-                    Add key
+                    Добавить ключ
                   </button>
                   <p className="jv-hint">
                     {supError ||

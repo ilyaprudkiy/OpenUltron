@@ -123,23 +123,28 @@ function loadSettings(): Settings {
     defaultAgent: '',
     temperature: 0.7,
     maxTokens: 4096,
-    speechEnabled: false,
-    speechLanguage: '',
-    voiceOutputEnabled: false,
-    voiceAutoplay: false,
+    speechEnabled: true,
+    speechLanguage: 'ru',
+    voiceOutputEnabled: true,
+    voiceAutoplay: true,
     timeZone: '',
   };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const saved = JSON.parse(raw);
+    if (saved.russianLocale !== 1) {
+      Object.assign(saved, { russianLocale: 1, speechLanguage: 'ru', speechEnabled: true, voiceOutputEnabled: true, voiceAutoplay: true });
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(saved));
+    }
+    return { ...defaults, ...saved };
   } catch {
     return defaults;
   }
 }
 
 function saveSettings(settings: Settings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, russianLocale: 1 }));
 }
 
 // ── Store ─────────────────────────────────────────────────────────────

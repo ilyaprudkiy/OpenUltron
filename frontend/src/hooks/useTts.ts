@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useAppStore } from '../lib/store';
 import { useTtsStore } from '../lib/tts';
 
 export type { TtsState } from '../lib/tts';
@@ -11,6 +12,7 @@ export type { TtsState } from '../lib/tts';
  * document, no matter how many components mount this hook.
  */
 export function useTts() {
+  const language = useAppStore(s => s.settings.speechLanguage);
   const state = useTtsStore((s) => s.state);
   const speakingId = useTtsStore((s) => s.speakingId);
   const error = useTtsStore((s) => s.error);
@@ -21,8 +23,8 @@ export function useTts() {
   const ensureHealth = useTtsStore((s) => s.ensureHealth);
 
   useEffect(() => {
-    ensureHealth();
-  }, [ensureHealth]);
+    ensureHealth(language);
+  }, [ensureHealth, language]);
 
   return {
     state,
@@ -30,7 +32,7 @@ export function useTts() {
     error,
     errorId,
     available: available === true,
-    speak,
+    speak: (id: string, text: string) => speak(id, text, language),
     stop,
     isLoading: state === 'loading',
     isSpeaking: state === 'speaking',

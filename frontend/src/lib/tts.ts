@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
+import { speakRussianLocal } from './russianVoice';
 import { toSpeakableText } from './message-text';
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
@@ -22,9 +23,9 @@ interface TtsStore {
   available: boolean | null;
   /** Last message spoken by autoplay, so a re-render never repeats it. */
   autoSpokenId: string | null;
-  speak: (id: string, text: string) => Promise<void>;
+  speak: (id: string, text: string, language?: string) => Promise<void>;
   stop: () => void;
-  ensureHealth: () => Promise<void>;
+  ensureHealth: (language?: string) => Promise<void>;
   markAutoSpoken: (id: string) => void;
 }
 
@@ -56,7 +57,7 @@ function teardown(): void {
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
-    // still attached that surfaces as a bogus "Playback failed" after every
+    // still attached that surfaces as a bogus "Ошибка воспроизведения" after every
     // successful utterance.
     audio.onended = null;
     audio.onerror = null;
@@ -82,7 +83,11 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
   available: null,
   autoSpokenId: null,
 
-  ensureHealth: () => {
+  ensureHealth: (language) => {
+    if (language === 'ru') {
+      set({ available: true }); // Local speech reports a clear installation error at playback.
+      return Promise.resolve();
+    }
     if (healthProbe) return healthProbe;
     healthProbe = fetchTtsHealth()
       .then((health) => {
@@ -98,7 +103,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
 
   markAutoSpoken: (id: string) => set({ autoSpokenId: id }),
 
-  speak: async (id: string, text: string) => {
+  speak: async (id: string, text: string, language?: string) => {
     const trimmed = toSpeakableText(text);
     if (!trimmed) return;
 
@@ -113,6 +118,12 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
+      if (useAppStore.getState().settings.speechLanguage === 'ru' || /[\p{Script=Cyrillic}]/u.test(trimmed)) {
+        set({ state: 'speaking', speakingId: id });
+        await speakRussianLocal(trimmed, { signal: ac.signal });
+        if (mine === token) { teardown(); set({ state: 'idle', speakingId: null }); }
+        return;
+      }
       const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
       if (mine !== token) return;
 
@@ -129,7 +140,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       el.onerror = () => {
         if (mine !== token) return;
         teardown();
-        set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
+        set({ state: 'idle', speakingId: null, error: 'Ошибка воспроизведения', errorId: id });
       };
 
       await el.play();
@@ -141,7 +152,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       set({
         state: 'idle',
         speakingId: null,
-        error: err instanceof Error ? err.message : 'Speech synthesis failed',
+        error: err instanceof Error ? err.message : 'Не удалось озвучить текст',
         errorId: id,
       });
     }

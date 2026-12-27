@@ -8,9 +8,9 @@ ultron_desktop = pytest.importorskip("ultron.ultron_desktop")
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (None, "en"),
-        ("", "en"),
-        ("   ", "en"),
+        (None, "ru"),
+        ("", "ru"),
+        ("   ", "ru"),
         ("pt", "pt"),
         (" PT ", "pt"),
         ("es", "es"),
@@ -26,7 +26,7 @@ def test_stt_language(monkeypatch, value, expected):
 
 def test_system_prompt_without_reply_language(monkeypatch):
     monkeypatch.delenv("ULTRON_REPLY_LANGUAGE", raising=False)
-    assert ultron_desktop.Brain.system_prompt() == ultron_desktop.Brain.SYSTEM
+    assert "Always reply in Russian" in ultron_desktop.Brain.system_prompt()
 
 
 def test_system_prompt_with_reply_language(monkeypatch):
@@ -55,3 +55,10 @@ def test_mouth_speaks_sentences_in_any_script(text, spoken):
     mouth.q, mouth.gen = ultron_desktop.queue.Queue(), 0
     mouth.say(text)
     assert (not mouth.q.empty()) == spoken
+
+
+def test_russian_wake_and_stop():
+    assert ultron_desktop._WAKE_PREFIX.sub("", "Ультрон, привет").strip() == "привет"
+    assert ultron_desktop._STOP.match("подожди")
+    assert not ultron_desktop._STOP.match("подожди минуту")
+    assert "привет" in ultron_desktop._words("Привет, Ультрон!")

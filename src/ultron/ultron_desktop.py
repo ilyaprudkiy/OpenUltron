@@ -66,7 +66,7 @@ log = logging.getLogger("ultron.desktop")
 _DEFAULTS = {
     "listening": True,
     "ollama_autostart": False,
-    "private_voice": False,
+    "private_voice": True,
     "mic": "",
     "voice": "",  # "" = Ultron voice
     "wake_threshold": 0.5,
@@ -77,15 +77,15 @@ _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
 )
 _STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup|стоп|подожди|хватит|тише|остановись|отмена)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
+_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón|ультрон|алтрон)"
+_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok|привет|эй)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
-_STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+_STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome. Ультрон, напоминание, календарь, почта."
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -186,7 +186,7 @@ def _uses_local_omniroute() -> bool:
 
 
 def _stt_language() -> str:
-    return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "en"
+    return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "ru"
 
 
 def _omniroute_cmd() -> str | None:
@@ -474,7 +474,7 @@ AUDIO_LOCK = threading.Lock()
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+    return [w for w in re.findall(r"[^\W_]+(?:'[^\W_]+)*", text.lower()) if len(w) > 2]
 
 
 def is_echo(heard: str, said: list[str]) -> bool:
@@ -545,7 +545,7 @@ class Mouth:
                 log.warning("No offline voice: install espeak-ng")
                 return
             # text on stdin, so a reply starting with "-" is never read as a flag
-            p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
+            p = subprocess.Popen([espeak, "-v", "ru"] if _stt_language() == "ru" else [espeak], stdin=subprocess.PIPE)
             p.stdin.write(text.encode())
             p.stdin.close()
             while p.poll() is None:
@@ -558,6 +558,13 @@ class Mouth:
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
+        if _stt_language() == "ru" or re.search(r"[А-Яа-яЁё]", text):
+            # SAPI language attribute uses hexadecimal LCID; Russian is 0419.
+            voices = self._sapi.GetVoices("Language=419")
+            if voices.Count == 0:
+                log.warning("Русский голос не установлен. Windows: Время и язык → Язык и регион → Русский → Речь.")
+                return
+            self._sapi.Voice = voices.Item(0)
         self._sapi.Speak(text, 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
@@ -568,7 +575,7 @@ class Mouth:
             if gen != self.gen:
                 continue
             audio = None
-            if not self.s["private_voice"]:
+            if not self.s["private_voice"] and _stt_language() != "ru" and not re.search(r"[А-Яа-яЁё]", text):
                 try:
                     audio = self._edge(text)
                 except Exception as exc:
@@ -637,9 +644,7 @@ class Brain:
 
     @classmethod
     def system_prompt(cls) -> str:
-        reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
-        if not reply_language:
-            return cls.SYSTEM
+        reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip() or "Russian"
         return f"{cls.SYSTEM} Always reply in {reply_language}, whatever language the request is in."
 
     def ask(self, text: str, on_text=None) -> str:
@@ -749,9 +754,13 @@ class Ears:
 
         # No ready-made offline "Ultron" detector exists, so a tiny Whisper model checks the
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
-        wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
+        language = _stt_language()
+        wake = WhisperModel("tiny.en" if language == "en" else "tiny", device="cpu", compute_type="int8", cpu_threads=2)
+        model = os.environ.get("ULTRON_DESKTOP_STT", "base.en" if language == "en" else "base")
+        if language != "en" and model.endswith(".en"):
+            model = model.removesuffix(".en")
         stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
+            model,
             device="cpu",
             compute_type="int8",
         )
@@ -761,9 +770,9 @@ class Ears:
     def burst_text(wake, audio: np.ndarray) -> str:
         segs, _ = wake.transcribe(
             audio,
-            language="en",
+            language=_stt_language(),
             beam_size=1,
-            hotwords="Ultron",
+            hotwords="Ультрон" if _stt_language() == "ru" else "Ultron",
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
@@ -895,7 +904,7 @@ class Ears:
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
-                    self.app.mouth.say("Yes, sir?")
+                    self.app.mouth.say("Да, слушаю." if _stt_language() == "ru" else "Yes, sir?")
                     self.app.conversing = True
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
@@ -1245,7 +1254,7 @@ class Widget:
         if IS_WIN:  # Pilot (and its pill) is Windows-only for now
             self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
-        self.menu.add_command(label="Open Ultron", command=open_hud)
+        self.menu.add_command(label="Открыть Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
         for ev, fn in (
             ("<ButtonPress-1>", self._down),
@@ -1380,7 +1389,7 @@ class UltronApp:
     }
     TIPS = {
         "idle": 'Ultron: say "Ultron"',
-        "follow": "Ultron: listening for your follow-up",
+        "follow": "Ultron: слушаю следующий вопрос",
         "hearing": "Ultron: hearing you",
         "thinking": "Ultron: thinking",
         "speaking": "Ultron: speaking",
@@ -1529,19 +1538,19 @@ class UltronApp:
             for n in list_mics()
         ]
         return pystray.Menu(
-            Item("Open Ultron", lambda *_: open_hud(), default=True),
+            Item("Открыть Ultron", lambda *_: open_hud(), default=True),
             Item(
                 "Floating widget",
                 lambda *_: self.toggle_widget(),
                 checked=lambda _i: self.s.get("widget", True),
             ),
             Item(
-                'Listening ("Ultron")',
+                'Слушать («Ультрон»)',
                 self._toggle("listening"),
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                "Private voice (offline, robotic)",
+                "Локальный голос (без интернета)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
@@ -1550,14 +1559,14 @@ class UltronApp:
                 lambda *_: None,
                 enabled=False,
             ),
-            Item("Microphone", pystray.Menu(*mics)),
+            Item("Микрофон", pystray.Menu(*mics)),
             Item(
-                "Start with Windows" if IS_WIN else "Start at login",
+                "Запускать с Windows" if IS_WIN else "Запускать при входе",
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
             Item(
-                "Start Ollama with Ultron",
+                "Запускать Ollama вместе с Ultron",
                 lambda *_: self._toggle_ollama(),
                 checked=lambda _i: bool(self.s.get("ollama_autostart", False)),
             ),
@@ -1573,7 +1582,7 @@ class UltronApp:
                     "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
                 ),
             ),
-            Item("Quit Ultron", self.quit),
+            Item("Выйти из Ultron", self.quit),
         )
 
     def _toggle_ollama(self) -> None:
